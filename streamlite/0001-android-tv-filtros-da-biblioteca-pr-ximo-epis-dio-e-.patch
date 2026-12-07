@@ -1,0 +1,289 @@
+From dca23a1c31fed0e674091e227542e7f291c320d3 Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 16:19:39 -0300
+Subject: [PATCH] =?UTF-8?q?android-tv:=20filtros=20da=20biblioteca,=20pr?=
+ =?UTF-8?q?=C3=B3ximo=20epis=C3=B3dio=20e=20avan=C3=A7o=20autom=C3=A1tico?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01RVSA4d5Kb4egjQEvz68Bim
+---
+ android-tv/README.md                          |  7 +++-
+ .../streamlite/tv/data/LibraryRepository.kt   | 18 ++++++--
+ .../com/streamlite/tv/data/MediaModels.kt     |  2 +
+ .../com/streamlite/tv/data/TvViewModel.kt     | 37 ++++++++++++++++-
+ .../src/main/java/com/streamlite/tv/ui/App.kt | 14 +++++++
+ .../com/streamlite/tv/ui/LibraryScreen.kt     | 41 ++++++++++++++++---
+ .../java/com/streamlite/tv/ui/PlayerScreen.kt |  2 +
+ 7 files changed, 109 insertions(+), 12 deletions(-)
+
+diff --git a/android-tv/README.md b/android-tv/README.md
+index a046239..2396f30 100644
+--- a/android-tv/README.md
++++ b/android-tv/README.md
+@@ -11,6 +11,9 @@ navegação DLNA e player embutido com Media3/ExoPlayer.
+   (`S01E02`, `1080p`, `WEB-DL` etc.) e separa filmes de episódios.
+ - **Continuar assistindo** — posição salva a cada 5 s e ao sair do player,
+   com retomada automática e barra de progresso nos cartões.
++- **Filtros e próximo episódio** — a Biblioteca filtra por Todos/Filmes/Séries; ao
++  terminar um episódio o player avança para o seguinte (temporada/episódio
++  extraídos de `SxxExx`) e a Home sugere o próximo episódio em "Continuar assistindo".
+ - **DLNA/UPnP** — descoberta por SSDP (M-SEARCH) e navegação por
+   ContentDirectory/SOAP, sem bibliotecas externas. Vídeos tocam direto no
+   ExoPlayer via URL HTTP do servidor.
+@@ -107,6 +110,6 @@ Não há conta, telemetria ou servidor próprio.
+ 
+ 1. SMB via `smbj` com proxy HTTP local e credenciais no `EncryptedSharedPreferences`.
+ 2. Capas e sinopse via TMDB (mesma lógica do desktop).
+-3. Filtros por pasta, filmes/séries e busca por voz (Leanback Search).
+-4. Continue Watching persistente entre fontes e "próximo episódio".
++3. Busca por voz (Leanback Search) e filtro por pasta.
++4. Continue Watching entre fontes DLNA/SMB.
+ 5. Ícone/banner adaptativos e publicação em loja interna.
+diff --git a/android-tv/app/src/main/java/com/streamlite/tv/data/LibraryRepository.kt b/android-tv/app/src/main/java/com/streamlite/tv/data/LibraryRepository.kt
+index e6901c7..79f3801 100644
+--- a/android-tv/app/src/main/java/com/streamlite/tv/data/LibraryRepository.kt
++++ b/android-tv/app/src/main/java/com/streamlite/tv/data/LibraryRepository.kt
+@@ -92,10 +92,18 @@ class LibraryRepository(private val context: Context) {
+             isTv = cleaned.isTv,
+             sizeBytes = runCatching { file.length() }.getOrDefault(0L),
+             lastModified = runCatching { file.lastModified() }.getOrDefault(0L),
++            season = cleaned.season,
++            episode = cleaned.episode,
+         )
+     }
+ 
+-    data class CleanTitle(val title: String, val subtitle: String, val isTv: Boolean)
++    data class CleanTitle(
++        val title: String,
++        val subtitle: String,
++        val isTv: Boolean,
++        val season: Int = 0,
++        val episode: Int = 0,
++    )
+ 
+     companion object {
+         private const val KEY_SOURCES = "sources"
+@@ -131,11 +139,13 @@ class LibraryRepository(private val context: Context) {
+ 
+             var isTv = false
+             var subtitle = ""
++            var season = 0
++            var episode = 0
+ 
+             EPISODE.find(base)?.let { match ->
+                 isTv = true
+-                val season = match.groupValues[1].toIntOrNull() ?: 1
+-                val episode = match.groupValues[2].toIntOrNull() ?: 1
++                season = match.groupValues[1].toIntOrNull() ?: 1
++                episode = match.groupValues[2].toIntOrNull() ?: 1
+                 subtitle = "Temporada $season • Episódio $episode"
+                 base = base.replace(match.value, " ").trim()
+             }
+@@ -153,7 +163,7 @@ class LibraryRepository(private val context: Context) {
+ 
+             if (base.isBlank()) base = fileName.substringBeforeLast('.')
+ 
+-            return CleanTitle(base.trim(), subtitle, isTv)
++            return CleanTitle(base.trim(), subtitle, isTv, season, episode)
+         }
+ 
+         fun formatBytes(bytes: Long): String {
+diff --git a/android-tv/app/src/main/java/com/streamlite/tv/data/MediaModels.kt b/android-tv/app/src/main/java/com/streamlite/tv/data/MediaModels.kt
+index 861dca5..5ff22bf 100644
+--- a/android-tv/app/src/main/java/com/streamlite/tv/data/MediaModels.kt
++++ b/android-tv/app/src/main/java/com/streamlite/tv/data/MediaModels.kt
+@@ -11,6 +11,8 @@ data class MediaEntry(
+     val isTv: Boolean,
+     val sizeBytes: Long,
+     val lastModified: Long,
++    val season: Int = 0,
++    val episode: Int = 0,
+ )
+ 
+ /** Pedido de reprodução, com posição inicial (retomada). */
+diff --git a/android-tv/app/src/main/java/com/streamlite/tv/data/TvViewModel.kt b/android-tv/app/src/main/java/com/streamlite/tv/data/TvViewModel.kt
+index 741f309..b9bc799 100644
+--- a/android-tv/app/src/main/java/com/streamlite/tv/data/TvViewModel.kt
++++ b/android-tv/app/src/main/java/com/streamlite/tv/data/TvViewModel.kt
+@@ -121,7 +121,7 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
+     fun progressFor(key: String): ResumeStore.Progress? = resume[key]
+ 
+     fun continueWatching(): List<MediaEntry> {
+-        return items
++        val inProgress = items
+             .filter { entry ->
+                 val progress = resume[entry.uri.toString()] ?: return@filter false
+                 val duration = progress.durationMs
+@@ -129,6 +129,41 @@ class TvViewModel(application: Application) : AndroidViewModel(application) {
+                     (duration <= 0L || progress.positionMs < duration - 30_000L)
+             }
+             .sortedByDescending { resume[it.uri.toString()]?.updatedAt ?: 0L }
++
++        return inProgress + upNext().filter { next -> inProgress.none { it.uri == next.uri } }
++    }
++
++    private fun isFinished(entry: MediaEntry): Boolean {
++        val progress = resume[entry.uri.toString()] ?: return false
++        return progress.durationMs > 0L && progress.positionMs >= progress.durationMs - 30_000L
++    }
++
++    private fun isEpisode(entry: MediaEntry) = entry.isTv && entry.season > 0 && entry.episode > 0
++
++    /** Próximo episódio (por temporada/episódio) da mesma série, se existir. */
++    fun nextEpisode(key: String): MediaEntry? {
++        val current = items.firstOrNull { it.uri.toString() == key } ?: return null
++        if (!isEpisode(current)) return null
++
++        return items
++            .filter { isEpisode(it) && it.title.equals(current.title, ignoreCase = true) }
++            .filter { (it.season to it.episode).isAfter(current.season to current.episode) }
++            .minWithOrNull(compareBy<MediaEntry>({ it.season }, { it.episode }))
++    }
++
++    private fun Pair<Int, Int>.isAfter(other: Pair<Int, Int>) =
++        first > other.first || (first == other.first && second > other.second)
++
++    /** Séries cujo último episódio assistido terminou e o seguinte ainda não foi iniciado. */
++    fun upNext(): List<MediaEntry> {
++        return items
++            .filter { isEpisode(it) && isFinished(it) }
++            .groupBy { it.title.lowercase() }
++            .mapNotNull { (_, episodes) ->
++                val last = episodes.maxWithOrNull(compareBy<MediaEntry>({ it.season }, { it.episode }))
++                    ?: return@mapNotNull null
++                nextEpisode(last.uri.toString())?.takeIf { resume[it.uri.toString()] == null }
++            }
+     }
+ 
+     fun dismissMessage() {
+diff --git a/android-tv/app/src/main/java/com/streamlite/tv/ui/App.kt b/android-tv/app/src/main/java/com/streamlite/tv/ui/App.kt
+index 90cfe78..e62048e 100644
+--- a/android-tv/app/src/main/java/com/streamlite/tv/ui/App.kt
++++ b/android-tv/app/src/main/java/com/streamlite/tv/ui/App.kt
+@@ -181,6 +181,20 @@ fun AppRoot() {
+                 onSaveProgress = { position, duration ->
+                     viewModel.saveProgress(screen.request.key, position, duration)
+                 },
++                onNext = viewModel.nextEpisode(screen.request.key)?.let { next ->
++                    {
++                        val nextKey = next.uri.toString()
++                        stack[stack.lastIndex] = Screen.Player(
++                            PlayRequest(
++                                uri = next.uri,
++                                title = next.title + " • " + next.subtitle,
++                                key = nextKey,
++                                positionMs = 0L,
++                            ),
++                        )
++                        message = "Próximo episódio: ${next.subtitle}"
++                    }
++                },
+             )
+         }
+ 
+diff --git a/android-tv/app/src/main/java/com/streamlite/tv/ui/LibraryScreen.kt b/android-tv/app/src/main/java/com/streamlite/tv/ui/LibraryScreen.kt
+index 2f0015b..449a3f6 100644
+--- a/android-tv/app/src/main/java/com/streamlite/tv/ui/LibraryScreen.kt
++++ b/android-tv/app/src/main/java/com/streamlite/tv/ui/LibraryScreen.kt
+@@ -10,7 +10,12 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.padding
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.focus.FocusRequester
+ import androidx.compose.ui.focus.focusRequester
+@@ -25,27 +30,47 @@ fun LibraryScreen(
+     onBack: () -> Unit,
+     onPlay: (MediaEntry) -> Unit,
+ ) {
+-    val items = viewModel.items
++    var filter by remember { mutableStateOf(LibraryFilter.All) }
++    val all = viewModel.items
++    val items = when (filter) {
++        LibraryFilter.All -> all
++        LibraryFilter.Movies -> all.filter { !it.isTv }
++        LibraryFilter.Series -> all.filter { it.isTv }
++    }
+     val focus = remember { FocusRequester() }
+ 
+-    RequestInitialFocus(focus, key = items.size)
++    RequestInitialFocus(focus, key = all.size)
+ 
+     Column(Modifier.fillMaxSize()) {
+         TopBar(
+             onBack = onBack,
+             trailing = {
+                 Text(
+-                    text = "${items.size} vídeo(s)",
++                    text = "${items.size} de ${all.size} vídeo(s)",
+                     style = MaterialTheme.typography.bodyMedium,
+                     color = TextSecondary,
+                 )
+             },
+         )
+ 
++        if (all.isNotEmpty()) {
++            Row(Modifier.padding(horizontal = 34.dp)) {
++                LibraryFilter.entries.forEach { option ->
++                    ActionButton(
++                        text = option.label,
++                        onClick = { filter = option },
++                        primary = option == filter,
++                    )
++                }
++            }
++        }
++
+         if (items.isEmpty()) {
+             EmptyState(
+-                title = "Biblioteca vazia",
+-                message = if (viewModel.scanning) {
++                title = if (all.isEmpty()) "Biblioteca vazia" else "Nada nesta categoria",
++                message = if (all.isNotEmpty()) {
++                    "Nenhum item corresponde ao filtro escolhido."
++                } else if (viewModel.scanning) {
+                     "Escaneando as pastas configuradas…"
+                 } else {
+                     "Adicione uma pasta em Ajustes para montar sua biblioteca."
+@@ -84,3 +109,9 @@ fun LibraryScreen(
+         }
+     }
+ }
++
++private enum class LibraryFilter(val label: String) {
++    All("Todos"),
++    Movies("Filmes"),
++    Series("Séries"),
++}
+diff --git a/android-tv/app/src/main/java/com/streamlite/tv/ui/PlayerScreen.kt b/android-tv/app/src/main/java/com/streamlite/tv/ui/PlayerScreen.kt
+index e2356f7..6a6ec68 100644
+--- a/android-tv/app/src/main/java/com/streamlite/tv/ui/PlayerScreen.kt
++++ b/android-tv/app/src/main/java/com/streamlite/tv/ui/PlayerScreen.kt
+@@ -32,6 +32,7 @@ fun PlayerScreen(
+     request: PlayRequest,
+     onBack: () -> Unit,
+     onSaveProgress: (Long, Long) -> Unit,
++    onNext: (() -> Unit)? = null,
+ ) {
+     val context = LocalContext.current
+ 
+@@ -55,6 +56,7 @@ fun PlayerScreen(
+                 if (playbackState == Player.STATE_ENDED) {
+                     val duration = exoPlayer.duration
+                     if (duration > 0L) onSaveProgress(duration, duration)
++                    onNext?.invoke()
+                 }
+             }
+         }
+-- 
+2.43.0
+
